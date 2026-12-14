@@ -145,7 +145,7 @@ end
 local function refresh(force)
   local current=stamp()
   if not current or current==0 then return end
-  if force or current~=lastStamp then
+  if current~=lastStamp then
     local ok,err=pcall(market)
     if ok then lastStamp=current; return true end
     print("Forever Export: automatic refresh failed: "..tostring(err))
@@ -188,7 +188,7 @@ local function label(parent,x,y,w,txt,style)
  local s=parent:CreateFontString(nil,"OVERLAY",style or "GameFontNormal")
  s:SetPoint("TOPLEFT",x,y);s:SetWidth(w);s:SetJustifyH("LEFT");s:SetText(txt);return s
 end
-label(panel,16,-7,700,"Forever Market  |  2.6")
+label(panel,16,-7,700,"Forever Market  |  2.7")
 local status=label(panel,20,-72,810,"","GameFontHighlightSmall")
 local summary=label(panel,20,-96,810,"","GameFontHighlight")
 local search=CreateFrame("EditBox",nil,panel,"InputBoxTemplate")
@@ -212,9 +212,16 @@ end
 local mode,page,results="market",1,{}
 local index,names,requested={}, {}, {}
 local indexedStamp=nil
+local nameQueue,queuePos={},1
+local dirtyNames=false
+local function resolveName(id)
+ local get=(C_Item and C_Item.GetItemInfo) or GetItemInfo
+ if get then local ok,n=pcall(get,id);if ok and type(n)=="string" and n~="" then return n end end
+ if C_Item and C_Item.GetItemNameByID then local ok,n=pcall(C_Item.GetItemNameByID,id);if ok and type(n)=="string" and n~="" then return n end end
+end
 local function remember(id,name)
  id=tonumber(id);if not id or id<1 then return end
- index[id]=true;if type(name)=="string" and name~="" and name~=tostring(id) then names[id]=name end
+ if not index[id] then index[id]=true;nameQueue[#nameQueue+1]=id end;if type(name)=="string" and name~="" and name~=tostring(id) then names[id]=name end
 end
 local function addKey(k)
  if type(k)=="number" then remember(k)
@@ -235,7 +242,7 @@ local function packedKeys(blob)
   if a>=24 and a<=27 then n=read(2^(a-24)) elseif a>=28 then error("unsupported CBOR") end
   if kind==2 or kind==3 then
    if p+n-1>#blob then error("truncated string") end
-   local v=blob:sub(p,p+n-1);p=p+n;return kind==3 and v or nil
+   local v=blob:sub(p,p+n-1);p=p+n;return v
   elseif kind==4 then if n>#blob then error("invalid array") end;for i=1,n do node(depth+1,false) end
   elseif kind==5 then
    if n>#blob then error("invalid map") end
@@ -248,7 +255,7 @@ local function packedKeys(blob)
 end
 
 local function buildIndex()
- index={}
+ index={};nameQueue={};queuePos=1;requested={}
  local db=AUCTIONATOR_PRICE_DATABASE
  local key=Auctionator and Auctionator.State and Auctionator.State.CurrentRealm
  if not key and Auctionator and Auctionator.Variables and Auctionator.Variables.GetConnectedRealmRoot then
@@ -269,7 +276,9 @@ local function buildIndex()
    end
   end
  end
- readRealm(db and db[key])
+ local realm=db and db[key]
+ if not realm and db then realm=db[GetRealmName().." "..(UnitFactionGroup("player") or "")] end
+ readRealm(realm)
  local live=Auctionator and Auctionator.Database
  if type(live)=="table" then
   for _,t in pairs(live) do
@@ -279,6 +288,7 @@ local function buildIndex()
   end
  end
  indexedStamp=stamp()
+ dirtyNames=true
 end
 local function money(v)
  if type(v)~="number" then return "|cff999999--|r" end
@@ -306,21 +316,21 @@ local function draw()
 end
 local function refreshPanel(reset)
  if reset then page=1 end
- if indexedStamp~=stamp() or not next(index) then buildIndex() end
+ if indexedStamp~=stamp() then buildIndex() end
  results={}
  local raw=search:GetText() or "";local q=raw:lower():match("^%s*(.-)%s*$")
  if mode=="market" then
   headers[1]:SetText("ITEM");headers[2]:SetText("ITEM ID");headers[3]:SetText("UNIT PRICE");headers[4]:SetText("STATUS")
   local id=itemID(raw) or tonumber(q)
-  if id then remember(id) end
+  if id then remember(id);names[id]=names[id] or resolveName(id) end
   local found={}
   local pendingNames=0
   for n in pairs(index) do
-   local name=names[n] or (GetItemInfo and GetItemInfo(n))
+   local name=names[n]
    if name then names[n]=name else pendingNames=pendingNames+1 end
-   if n==id or (not id and (q=="" or (name and name:lower():find(q,1,true)))) then
+   if n==id or (not id and name and (q=="" or name:lower():find(q,1,true))) then
     local p=quote(n,n==id and raw:find("item:",1,true) and raw or nil)
-    if true then found[#found+1]={n=n,name=name or ("Item "..n),p=p} end
+    if true then found[#found+1]={n=n,name=name or ("Name pending #"..n),p=p} end
    end
   end
   table.sort(found,function(a,b) if a.name==b.name then return a.n<b.n end;return a.name<b.name end)
@@ -358,20 +368,32 @@ search:SetScript("OnEscapePressed",function(self)self:ClearFocus()end)
 SLASH_FOREVERMARKETEXPORT1="/frmarketexport";SlashCmdList.FOREVERMARKETEXPORT=safeMarket
 SlashCmdList.FOREVERMARKET=function()panel:Show();buildIndex();refreshPanel(true)end
 button("Clear search",510,-560,125,function()search:SetText("");refreshPanel(true)end)
-local tick=0
+-- Bounded item requests; never sort or query all prices every two seconds.
+local tick, redrawTick=0,0
 panel:SetScript("OnUpdate",function(_,dt)
- tick=tick+dt;if tick<2 then return end;tick=0
- -- Request names in small batches to avoid blocking the client.
- local count=0
- for id in pairs(index) do
-  if not names[id] then
-   local n=GetItemInfo and GetItemInfo(id)
-   if n then names[id]=n
-   elseif not requested[id] and count<60 then
-    requested[id]=true;count=count+1
-    if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID,id) end
+ tick=tick+dt;redrawTick=redrawTick+dt
+ if tick<0.25 then return end;tick=0
+ if mode=="market" then
+  for i=1,20 do
+   local id=nameQueue[queuePos];if not id then break end;queuePos=queuePos+1
+   if not names[id] then
+    local n=resolveName(id)
+    if n then names[id]=n;dirtyNames=true
+    elseif C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID,id) end
    end
   end
  end
- if not search:HasFocus() then refreshPanel(false) end
+ if not search:HasFocus() and redrawTick>=5 then
+  redrawTick=0
+  if indexedStamp~=stamp() or dirtyNames then dirtyNames=false;refreshPanel(false) end
+ end
 end)
+local itemEvents=CreateFrame("Frame")
+local function onItem(_,event,id,success)
+ if success and index[id] and not names[id] then
+  local n=resolveName(id);if n then names[id]=n;dirtyNames=true end
+ end
+end
+pcall(itemEvents.RegisterEvent,itemEvents,"GET_ITEM_INFO_RECEIVED")
+pcall(itemEvents.RegisterEvent,itemEvents,"ITEM_DATA_LOAD_RESULT")
+itemEvents:SetScript("OnEvent",onItem)
