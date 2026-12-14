@@ -178,96 +178,172 @@ SlashCmdList.FOREVERSTATUS=function()
 end
 
 
--- Market and learned recipe dashboard (read-only).
+
+-- Dashboard 2.4: independent columns, cached names and exact item lookup.
 local panel=CreateFrame("Frame","ForeverMarketPanel",UIParent,"BasicFrameTemplateWithInset")
-panel:SetSize(720,500)
-panel:SetPoint("CENTER")
-panel:SetMovable(true)
-panel:EnableMouse(true)
-panel:RegisterForDrag("LeftButton")
-panel:SetScript("OnDragStart",panel.StartMoving)
-panel:SetScript("OnDragStop",panel.StopMovingOrSizing)
-panel:Hide()
-local function label(parent,x,y,txt)
-  local s=parent:CreateFontString(nil,"OVERLAY","GameFontNormal")
-  s:SetPoint("TOPLEFT",x,y); s:SetText(txt); return s
+panel:SetSize(850,570);panel:SetPoint("CENTER");panel:SetClampedToScreen(true)
+panel:SetMovable(true);panel:EnableMouse(true);panel:RegisterForDrag("LeftButton")
+panel:SetScript("OnDragStart",panel.StartMoving);panel:SetScript("OnDragStop",panel.StopMovingOrSizing);panel:Hide()
+local function label(parent,x,y,w,txt,style)
+ local s=parent:CreateFontString(nil,"OVERLAY",style or "GameFontNormal")
+ s:SetPoint("TOPLEFT",x,y);s:SetWidth(w);s:SetJustifyH("LEFT");s:SetText(txt);return s
 end
-label(panel,16,-7,"Forever Market | PvP")
-local status=label(panel,18,-65,"")
-local heading=label(panel,18,-100,"")
+label(panel,16,-7,700,"Forever Market  |  2.4")
+local status=label(panel,20,-72,810,"","GameFontHighlightSmall")
+local summary=label(panel,20,-96,810,"","GameFontHighlight")
 local search=CreateFrame("EditBox",nil,panel,"InputBoxTemplate")
-search:SetSize(270,26);search:SetPoint("TOPLEFT",18,-33);search:SetAutoFocus(false)
-local function button(txt,x,w,fn)
-  local b=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate")
-  b:SetSize(w,26);b:SetPoint("TOPLEFT",x,-33);b:SetText(txt);b:SetScript("OnClick",fn);return b
+search:SetSize(270,26);search:SetPoint("TOPLEFT",20,-35);search:SetAutoFocus(false)
+local function button(txt,x,y,w,fn)
+ local b=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate")
+ b:SetSize(w,26);b:SetPoint("TOPLEFT",x,y);b:SetText(txt);b:SetScript("OnClick",fn);return b
 end
+local cols={20,345,505,665};local widths={315,150,150,165}
+local headers={}
+for i=1,4 do headers[i]=label(panel,cols[i],-130,widths[i],"") end
 local rows={}
-for i=1,14 do
-  local s=label(panel,18,-125-(i-1)*23,"")
-  s:SetWidth(680);s:SetJustifyH("LEFT");rows[i]=s
+for i=1,13 do
+ local row=CreateFrame("Frame",nil,panel);row:SetPoint("TOPLEFT",15,-151-(i-1)*27);row:SetSize(820,26)
+ local bg=row:CreateTexture(nil,"BACKGROUND");bg:SetAllPoints();bg:SetColorTexture(.12,.15,.19,i%2==0 and .75 or .35)
+ local r={}
+ for j=1,4 do r[j]=label(row,cols[j]-15,-5,widths[j],"","GameFontHighlightSmall");if j>1 then r[j]:SetJustifyH("RIGHT") end end
+ rows[i]=r
 end
 local mode,page,results="market",1,{}
+local index,names,requested={}, {}, {}
+local indexedStamp=nil
+local function remember(id,name)
+ id=tonumber(id);if not id or id<1 then return end
+ index[id]=true;if type(name)=="string" and name~="" and name~=tostring(id) then names[id]=name end
+end
+local function addKey(k)
+ if type(k)=="number" then remember(k)
+ elseif type(k)=="string" then remember(tonumber(k) or tonumber(k:match("^gr:(%d+)")) or tonumber(k:match("^item:(%d+)"))) end
+end
+local function buildIndex()
+ local db=AUCTIONATOR_PRICE_DATABASE
+ local key=GetRealmName().." "..(UnitFactionGroup("player") or "")
+ local realm=db and db[key]
+ if type(realm)~="table" and db then
+  for k,v in pairs(db) do if type(k)=="string" and k:lower()==key:lower() then realm=v;break end end
+ end
+ if type(realm)=="table" then
+  for k,v in pairs(realm) do
+   if type(k)=="string" then addKey(k) end
+   -- Packed CBOR chunks: recognize gear keys; plain IDs are also discovered from live DB.
+   if type(v)=="string" then
+    for id in v:gmatch("gr:(%d+):") do remember(id) end
+   end
+  end
+ end
+ local live=Auctionator and Auctionator.Database
+ if type(live)=="table" then
+  -- Inspect only shallow in-memory tables; never change Auctionator data.
+  for _,t in pairs(live) do
+   if type(t)=="table" then
+    for k,v in pairs(t) do
+     if type(v)=="table" then addKey(k) end
+    end
+   end
+  end
+ end
+ local m=ForeverRecipeExportDB and ForeverRecipeExportDB.market
+ for id,v in pairs(m and m.tracked or {}) do remember(id,v.name) end
+ local latest=ForeverRecipeExportDB and ForeverRecipeExportDB.latest
+ for _,group in ipairs({latest and latest.recipes or {},latest and latest.unlearned or {}}) do
+  for _,r in ipairs(group) do remember(r.itemID,r.name);for _,v in ipairs(r.reagents or {}) do remember(v.itemID,v.name) end end
+ end
+ for id,n in pairs({[14342]="Mooncloth",[14256]="Felcloth",[14047]="Runecloth",[14046]="Runecloth Bag",[14048]="Bolt of Runecloth",[14341]="Rune Thread",[4338]="Mageweave Cloth",[4306]="Silk Cloth",[2589]="Linen Cloth",[2592]="Wool Cloth",[7082]="Essence of Air",[7078]="Essence of Fire",[7080]="Essence of Water",[7068]="Elemental Fire",[13468]="Black Lotus"}) do remember(id,n) end
+ indexedStamp=stamp()
+end
 local function money(v)
-  if type(v)~="number" then return "--" end
-  local sign=v<0 and "-" or "";v=math.abs(math.floor(v))
-  return string.format("%s%dg %02ds %02dc",sign,math.floor(v/10000),math.floor(v/100)%100,v%100)
+ if type(v)~="number" then return "|cff999999--|r" end
+ local sign=v<0 and "-" or "";v=math.abs(math.floor(v))
+ return string.format("%s%d|cffffd100g|r %02d|cffc8c8c8s|r %02d|cffc77c48c|r",sign,math.floor(v/10000),math.floor(v/100)%100,v%100)
+end
+local function quote(id,link)
+ local api=Auctionator and Auctionator.API and Auctionator.API.v1
+ if link and api and api.GetAuctionPriceByItemLink then
+  local ok,p=pcall(api.GetAuctionPriceByItemLink,"ForeverRecipeExport",link)
+  if ok and type(p)=="number" and p>0 then return p end
+ end
+ local p=price(id)
+ if p then return p end
+ local db=Auctionator and Auctionator.Database
+ if db and type(db.GetPrice)=="function" then
+  local ok,v=pcall(db.GetPrice,db,tostring(id))
+  if ok and type(v)=="number" and v>0 then return v end
+ end
 end
 local function draw()
-  local pages=math.max(1,math.ceil(#results/14));page=math.max(1,math.min(page,pages))
-  for i,s in ipairs(rows) do s:SetText(results[(page-1)*14+i] or "") end
-  status:SetText("Results: "..#results.." | Page "..page.."/"..pages.." | Scan: "..(stamp() and date("%d/%m %H:%M",stamp()) or "unknown"))
+ local pages=math.max(1,math.ceil(#results/13));page=math.max(1,math.min(page,pages))
+ for i,r in ipairs(rows) do local v=results[(page-1)*13+i] or {};for j=1,4 do r[j]:SetText(v[j] or "") end end
+ status:SetText((Auctionator and "|cff55dd88Auctionator loaded|r" or "|cffff6666Auctionator missing|r").."   |   Last scan: "..(stamp() and date("%d/%m %H:%M",stamp()) or "unknown").."   |   Results: "..#results.."   |   Page "..page.."/"..pages)
 end
-local function refreshPanel()
-  results={};page=1
-  local q=search:GetText() or "";q=q:lower()
-  if mode=="tailoring" then
-    heading:SetText("Recipe                         Materials  |  Sale/unit  |  Net profit (5% fee)")
-    local latest=ForeverRecipeExportDB and ForeverRecipeExportDB.latest
-    local rr={}
-    for _,r in ipairs(latest and latest.recipes or {}) do
-      if (r.name or ""):lower():find(q,1,true) then
-        local cost,known=0,not r.complex and #(r.reagents or {})>0
-        for _,m in ipairs(r.reagents or {}) do local p=price(m.itemID);if p and m.count then cost=cost+p*m.count else known=false end end
-        local p=price(r.itemID);local profit=known and p and r.outputMin and math.floor(p*r.outputMin*.95)-cost or nil
-        rr[#rr+1]={name=r.name or "?",cost=known and cost or nil,p=p,profit=profit}
-      end
-    end
-    table.sort(rr,function(a,b)return (a.profit or -math.huge)>(b.profit or -math.huge) end)
-    for _,r in ipairs(rr) do local color=r.profit and (r.profit>=0 and "|cff55dd88" or "|cffff6666") or "|cffaaaaaa"
-      results[#results+1]=r.name.."  |  "..money(r.cost).."  |  "..money(r.p).."  |  "..color..money(r.profit).."|r"
-    end
-    if not latest then results[1]="Open Tailoring and type /frexport first." end
-  else
-    heading:SetText("Item name / ID / item link                      Last recorded unit price")
-    local ids={}
-    local id=tonumber(q) or itemID(search:GetText())
-    if id then ids[id]=true end
-    local m=ForeverRecipeExportDB and ForeverRecipeExportDB.market
-    for k in pairs(m and m.tracked or {}) do if tonumber(k) then ids[tonumber(k)]=true end end
-    -- Read uncompressed keys from the realm database when available.
-    local db=AUCTIONATOR_PRICE_DATABASE
-    local realm=db and db[GetRealmName().." "..(UnitFactionGroup("player") or "")]
-    if type(realm)=="table" then for k in pairs(realm) do if type(k)=="string" then local n=tonumber(k) or tonumber(k:match("^gr:(%d+)"));if n then ids[n]=true end end end end
-    for n in pairs(ids) do
-      local name=GetItemInfo(n) or (m and m.tracked and m.tracked[n] and m.tracked[n].name) or ("Item "..n)
-      if n==id or (not id and name:lower():find(q,1,true)) then results[#results+1]=name.." (#"..n..")  |  "..money(price(n)) end
-    end
-    table.sort(results)
-    if #results==0 then results[1]="No match in local index. Search by item ID or paste an item link." end
+local function refreshPanel(reset)
+ if reset then page=1 end
+ if indexedStamp~=stamp() or not next(index) then buildIndex() end
+ results={}
+ local raw=search:GetText() or "";local q=raw:lower():match("^%s*(.-)%s*$")
+ if mode=="market" then
+  headers[1]:SetText("ITEM");headers[2]:SetText("ITEM ID");headers[3]:SetText("UNIT PRICE");headers[4]:SetText("STATUS")
+  local id=itemID(raw) or tonumber(q)
+  if id then remember(id) end
+  local found={}
+  for n in pairs(index) do
+   local name=names[n] or (GetItemInfo and GetItemInfo(n))
+   if name then names[n]=name end
+   if n==id or (not id and (q=="" or (name and name:lower():find(q,1,true)))) then
+    local p=quote(n,n==id and raw:find("item:",1,true) and raw or nil)
+    if p or n==id or q~="" then found[#found+1]={n=n,name=name or ("Item "..n),p=p} end
+   end
   end
-  draw()
+  table.sort(found,function(a,b) if a.name==b.name then return a.n<b.n end;return a.name<b.name end)
+  for _,r in ipairs(found) do results[#results+1]={r.name,tostring(r.n),money(r.p),r.p and "|cff55dd88Recorded|r" or "|cff999999No price|r"} end
+  summary:SetText(#results>0 and "Last recorded offers, not confirmed sales. Search by name, ID or item link." or "No matching item yet. Try its ID or Shift-click an item link.")
+ else
+  headers[1]:SetText("RECIPE");headers[2]:SetText("MATERIAL COST");headers[3]:SetText("SALE / CRAFT");headers[4]:SetText("NET PROFIT")
+  local latest=ForeverRecipeExportDB and ForeverRecipeExportDB.latest;local rr={};local profitable=0
+  for _,r in ipairs(latest and latest.recipes or {}) do
+   if (r.name or ""):lower():find(q,1,true) then
+    local cost,known=0,not r.complex and #(r.reagents or {})>0
+    for _,m in ipairs(r.reagents or {}) do local p=quote(m.itemID);if p and m.count then cost=cost+p*m.count else known=false end end
+    local p=quote(r.itemID);local sale=p and r.outputMin and p*r.outputMin
+    local profit=known and sale and math.floor(sale*.95)-cost or nil
+    if profit and profit>0 then profitable=profitable+1 end
+    rr[#rr+1]={name=r.name or "?",cost=known and cost or nil,sale=sale,profit=profit}
+   end
+  end
+  table.sort(rr,function(a,b)return (a.profit or -math.huge)>(b.profit or -math.huge) end)
+  for _,r in ipairs(rr) do local c=r.profit and (r.profit>=0 and "|cff55dd88" or "|cffff6666") or "|cff999999";results[#results+1]={r.name,money(r.cost),money(r.sale),c..money(r.profit).."|r"} end
+  summary:SetText(latest and ("Profitable: "..profitable.." / "..#rr.."   |   5% auction fee assumed; missing prices excluded.") or "Open Tailoring and type /frexport to import recipes.")
+ end
+ draw()
 end
-button("Market",305,85,function()mode="market";refreshPanel()end)
-button("Tailoring",395,85,function()mode="tailoring";refreshPanel()end)
-button("Refresh",485,85,function()safeMarket();refreshPanel()end)
-button("Search",575,90,refreshPanel)
-search:SetScript("OnEnterPressed",function(self) self:ClearFocus();refreshPanel()end)
-local function nav(txt,x,delta)
-  local b=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate");b:SetSize(100,24);b:SetPoint("BOTTOMLEFT",x,15);b:SetText(txt);b:SetScript("OnClick",function()page=page+delta;draw()end)
-end
-nav("Previous",18,-1);nav("Next",128,1)
-SLASH_FOREVERMARKETEXPORT1="/frmarketexport"
-SlashCmdList.FOREVERMARKETEXPORT=safeMarket
-SlashCmdList.FOREVERMARKET=function()panel:Show();refreshPanel()end
-local uiTicker=0
-panel:SetScript("OnUpdate",function(_,dt)uiTicker=uiTicker+dt;if uiTicker>=5 then uiTicker=0;local old=page;refreshPanel();page=old;draw()end end)
+button("Market",305,-35,95,function()mode="market";search:SetText("");refreshPanel(true)end)
+button("Tailoring",405,-35,95,function()mode="tailoring";search:SetText("");refreshPanel(true)end)
+button("Search",505,-35,90,function()search:ClearFocus();refreshPanel(true)end)
+button("Refresh",600,-35,100,function()safeMarket();buildIndex();refreshPanel(true)end)
+button("Clear",705,-35,100,function()search:SetText("");refreshPanel(true)end)
+button("< Previous",20,-520,110,function()page=page-1;draw()end)
+button("Next >",140,-520,110,function()page=page+1;draw()end)
+search:SetScript("OnEnterPressed",function(self)self:ClearFocus();refreshPanel(true)end)
+search:SetScript("OnEscapePressed",function(self)self:ClearFocus()end)
+SLASH_FOREVERMARKETEXPORT1="/frmarketexport";SlashCmdList.FOREVERMARKETEXPORT=safeMarket
+SlashCmdList.FOREVERMARKET=function()panel:Show();buildIndex();refreshPanel(true)end
+local tick=0
+panel:SetScript("OnUpdate",function(_,dt)
+ tick=tick+dt;if tick<2 then return end;tick=0
+ -- Request names in small batches to avoid blocking the client.
+ local count=0
+ for id in pairs(index) do
+  if not names[id] then
+   local n=GetItemInfo and GetItemInfo(id)
+   if n then names[id]=n
+   elseif not requested[id] and count<60 then
+    requested[id]=true;count=count+1
+    if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID,id) end
+   end
+  end
+ end
+ if not search:HasFocus() then refreshPanel(false) end
+end)
