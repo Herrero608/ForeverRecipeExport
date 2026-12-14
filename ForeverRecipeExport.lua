@@ -181,32 +181,43 @@ end
 
 -- Dashboard 2.4: independent columns, cached names and exact item lookup.
 local panel=CreateFrame("Frame","ForeverMarketPanel",UIParent,"BasicFrameTemplateWithInset")
-panel:SetSize(850,610);panel:SetPoint("CENTER");panel:SetClampedToScreen(true)
+panel:SetSize(920,640);panel:SetPoint("CENTER");panel:SetClampedToScreen(true)
 panel:SetMovable(true);panel:EnableMouse(true);panel:RegisterForDrag("LeftButton")
 panel:SetScript("OnDragStart",panel.StartMoving);panel:SetScript("OnDragStop",panel.StopMovingOrSizing);panel:Hide()
 local function label(parent,x,y,w,txt,style)
  local s=parent:CreateFontString(nil,"OVERLAY",style or "GameFontNormal")
  s:SetPoint("TOPLEFT",x,y);s:SetWidth(w);s:SetJustifyH("LEFT");s:SetText(txt);return s
 end
-label(panel,16,-7,700,"Forever Market  |  2.7")
-local status=label(panel,20,-72,810,"","GameFontHighlightSmall")
-local summary=label(panel,20,-96,810,"","GameFontHighlight")
+label(panel,16,-7,700,"FOREVER  /  Market & Crafting  |  2.8")
+local function strip(x,y,w,h,r,g,b,a)
+ local t=panel:CreateTexture(nil,"BACKGROUND");t:SetPoint("TOPLEFT",x,y);t:SetSize(w,h);t:SetColorTexture(r,g,b,a);return t
+end
+strip(14,-30,892,65,.09,.13,.19,.95)
+strip(14,-103,892,65,.13,.19,.25,.95)
+strip(14,-176,892,29,.19,.26,.34,.95)
+local section=label(panel,24,-39,350,"MARKET","GameFontNormalLarge")
+local status=label(panel,25,-113,870,"","GameFontHighlightSmall")
+local summary=label(panel,25,-139,870,"","GameFontHighlight")
+local hint=label(panel,25,-71,300,"Search items by name, ID or link","GameFontHighlightSmall")
 local search=CreateFrame("EditBox",nil,panel,"InputBoxTemplate")
-search:SetSize(270,26);search:SetPoint("TOPLEFT",20,-35);search:SetAutoFocus(false)
+search:SetSize(270,26);search:SetPoint("TOPLEFT",340,-59);search:SetAutoFocus(false)
 local function button(txt,x,y,w,fn)
  local b=CreateFrame("Button",nil,panel,"UIPanelButtonTemplate")
  b:SetSize(w,26);b:SetPoint("TOPLEFT",x,y);b:SetText(txt);b:SetScript("OnClick",fn);return b
 end
-local cols={58,345,505,665};local widths={275,150,150,165}
+local cols={60,390,550,720};local widths={315,145,155,165}
 local headers={}
-for i=1,4 do headers[i]=label(panel,cols[i],-130,widths[i],"") end
+for i=1,4 do headers[i]=label(panel,cols[i],-184,widths[i],"");if i>1 then headers[i]:SetJustifyH("RIGHT") end end
 local rows={}
 for i=1,13 do
- local row=CreateFrame("Frame",nil,panel);row:SetPoint("TOPLEFT",15,-151-(i-1)*27);row:SetSize(820,26)
- local bg=row:CreateTexture(nil,"BACKGROUND");bg:SetAllPoints();bg:SetColorTexture(.12,.15,.19,i%2==0 and .75 or .35)
- local r={}
- r.icon=row:CreateTexture(nil,"ARTWORK");r.icon:SetSize(23,23);r.icon:SetPoint("LEFT",5,0)
- for j=1,4 do r[j]=label(row,cols[j]-15,-5,widths[j],"","GameFontHighlightSmall");if j>1 then r[j]:SetJustifyH("RIGHT") end end
+ local row=CreateFrame("Button",nil,panel);row:SetPoint("TOPLEFT",15,-208-(i-1)*29);row:SetSize(890,28)
+ local bg=row:CreateTexture(nil,"BACKGROUND");bg:SetAllPoints();bg:SetColorTexture(.12,.17,.23,i%2==0 and .85 or .45)
+ local hover=row:CreateTexture(nil,"HIGHLIGHT");hover:SetAllPoints();hover:SetColorTexture(.25,.45,.65,.25)
+ local r={frame=row}
+ r.icon=row:CreateTexture(nil,"ARTWORK");r.icon:SetSize(25,25);r.icon:SetPoint("LEFT",9,0)
+ for j=1,4 do r[j]=label(row,cols[j]-15,-7,widths[j],"","GameFontHighlight");if j>1 then r[j]:SetJustifyH("RIGHT") end end
+ row:SetScript("OnEnter",function(self) if r.itemID and GameTooltip then GameTooltip:SetOwner(self,"ANCHOR_RIGHT");GameTooltip:SetHyperlink("item:"..r.itemID);GameTooltip:Show() end end)
+ row:SetScript("OnLeave",function() if GameTooltip then GameTooltip:Hide() end end)
  rows[i]=r
 end
 local mode,page,results="market",1,{}
@@ -311,7 +322,7 @@ local function quote(id,link)
 end
 local function draw()
  local pages=math.max(1,math.ceil(#results/13));page=math.max(1,math.min(page,pages))
- for i,r in ipairs(rows) do local v=results[(page-1)*13+i] or {};for j=1,4 do r[j]:SetText(v[j] or "") end; local texture=v.id and GetItemIcon and GetItemIcon(v.id);r.icon:SetTexture(texture or (v.id and 134400 or nil));end
+ for i,r in ipairs(rows) do local v=results[(page-1)*13+i] or {};for j=1,4 do r[j]:SetText(v[j] or "") end; local texture=v.id and GetItemIcon and GetItemIcon(v.id);r.icon:SetTexture(texture or (v.id and 134400 or nil));r.itemID=v.id;r.frame:SetShown(v.id~=nil or v[1]~=nil);end
  status:SetText((Auctionator and "|cff55dd88Auctionator loaded|r" or "|cffff6666Auctionator missing|r").."   |   Last scan: "..(stamp() and date("%d/%m %H:%M",stamp()) or "unknown").."   |   Results: "..#results.."   |   Page "..page.."/"..pages)
 end
 local function refreshPanel(reset)
@@ -320,7 +331,7 @@ local function refreshPanel(reset)
  results={}
  local raw=search:GetText() or "";local q=raw:lower():match("^%s*(.-)%s*$")
  if mode=="market" then
-  headers[1]:SetText("ITEM");headers[2]:SetText("ITEM ID");headers[3]:SetText("UNIT PRICE");headers[4]:SetText("STATUS")
+  section:SetText("MARKET");hint:SetText("Search by name, ID or item link");headers[1]:SetText("ITEM");headers[2]:SetText("ITEM ID");headers[3]:SetText("UNIT PRICE");headers[4]:SetText("STATUS")
   local id=itemID(raw) or tonumber(q)
   if id then remember(id);names[id]=names[id] or resolveName(id) end
   local found={}
@@ -338,7 +349,7 @@ local function refreshPanel(reset)
   local total=0;for _ in pairs(index) do total=total+1 end
   summary:SetText("Indexed: "..total.." items | Names pending: "..pendingNames.." | Last recorded prices, not live offers.")
  else
-  headers[1]:SetText("RECIPE");headers[2]:SetText("MATERIAL COST");headers[3]:SetText("SALE / CRAFT");headers[4]:SetText("NET PROFIT")
+  section:SetText("MY TAILORING");hint:SetText("Search your learned recipes");headers[1]:SetText("RECIPE");headers[2]:SetText("MATERIAL COST");headers[3]:SetText("SALE / CRAFT");headers[4]:SetText("NET PROFIT")
   local latest=ForeverRecipeExportDB and ForeverRecipeExportDB.latest;local rr={};local profitable=0
   for _,r in ipairs(latest and latest.recipes or {}) do
    if (r.name or ""):lower():find(q,1,true) then
@@ -356,18 +367,18 @@ local function refreshPanel(reset)
  end
  draw()
 end
-button("Market",305,-35,95,function()mode="market";search:SetText("");refreshPanel(true)end)
-button("Tailoring",405,-35,95,function()mode="tailoring";search:SetText("");refreshPanel(true)end)
-button("Search",505,-35,90,function()search:ClearFocus();refreshPanel(true)end)
-button("Refresh",600,-35,100,function()safeMarket();buildIndex();refreshPanel(true)end)
-button("Clear",705,-35,100,function()search:SetText("");refreshPanel(true)end)
-button("< Previous",20,-560,110,function()page=page-1;draw()end)
-button("Next >",140,-560,110,function()page=page+1;draw()end)
+button("Market",340,-32,130,function()mode="market";search:SetText("");refreshPanel(true)end)
+button("My Tailoring",478,-32,132,function()mode="tailoring";search:SetText("");refreshPanel(true)end)
+button("Search",620,-59,85,function()search:ClearFocus();refreshPanel(true)end)
+button("Refresh",715,-59,85,function()safeMarket();buildIndex();refreshPanel(true)end)
+button("Clear",810,-59,85,function()search:SetText("");refreshPanel(true)end)
+button("< Previous",20,-600,110,function()page=page-1;draw()end)
+button("Next >",140,-600,110,function()page=page+1;draw()end)
 search:SetScript("OnEnterPressed",function(self)self:ClearFocus();refreshPanel(true)end)
 search:SetScript("OnEscapePressed",function(self)self:ClearFocus()end)
 SLASH_FOREVERMARKETEXPORT1="/frmarketexport";SlashCmdList.FOREVERMARKETEXPORT=safeMarket
 SlashCmdList.FOREVERMARKET=function()panel:Show();buildIndex();refreshPanel(true)end
-button("Clear search",510,-560,125,function()search:SetText("");refreshPanel(true)end)
+label(panel,430,-607,460,"Hover over an item to inspect it.","GameFontHighlightSmall")
 -- Bounded item requests; never sort or query all prices every two seconds.
 local tick, redrawTick=0,0
 panel:SetScript("OnUpdate",function(_,dt)
