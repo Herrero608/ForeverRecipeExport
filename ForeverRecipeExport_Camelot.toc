@@ -1,0 +1,8 @@
+## Interface: 16001
+## AllowLoadGameType: camelot
+## Title: Forever Recipe Export
+## Notes: Exports learned recipes and full Auctionator saved market snapshot locally
+## Version: 2.2
+## SavedVariables: ForeverRecipeExportDB
+## OptionalDeps: Auctionator
+ForeverRecipeExport.lua
