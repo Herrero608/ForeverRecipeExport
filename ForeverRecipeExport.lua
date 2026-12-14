@@ -188,7 +188,7 @@ local function label(parent,x,y,w,txt,style)
  local s=parent:CreateFontString(nil,"OVERLAY",style or "GameFontNormal")
  s:SetPoint("TOPLEFT",x,y);s:SetWidth(w);s:SetJustifyH("LEFT");s:SetText(txt);return s
 end
-label(panel,16,-7,700,"Forever Market  |  2.5")
+label(panel,16,-7,700,"Forever Market  |  2.6")
 local status=label(panel,20,-72,810,"","GameFontHighlightSmall")
 local summary=label(panel,20,-96,810,"","GameFontHighlight")
 local search=CreateFrame("EditBox",nil,panel,"InputBoxTemplate")
@@ -248,39 +248,36 @@ local function packedKeys(blob)
 end
 
 local function buildIndex()
+ index={}
  local db=AUCTIONATOR_PRICE_DATABASE
- local key=GetRealmName().." "..(UnitFactionGroup("player") or "")
- local realm=db and db[key]
- if type(realm)~="table" and db then
-  for k,v in pairs(db) do if type(k)=="string" and k:lower()==key:lower() then realm=v;break end end
+ local key=Auctionator and Auctionator.State and Auctionator.State.CurrentRealm
+ if not key and Auctionator and Auctionator.Variables and Auctionator.Variables.GetConnectedRealmRoot then
+  local ok,k=pcall(Auctionator.Variables.GetConnectedRealmRoot);if ok then key=k end
  end
- if type(realm)=="table" then
-  for k,v in pairs(realm) do
-   if type(k)=="string" then addKey(k) end
-   -- Packed CBOR chunks: recognize gear keys; plain IDs are also discovered from live DB.
-   if type(v)=="string" then
-    packedKeys(v)
+ key=key or (GetRealmName().." "..(UnitFactionGroup("player") or ""))
+ local function readRealm(realm)
+  if type(realm)=="string" then
+   if C_EncodingUtil and C_EncodingUtil.DeserializeCBOR then
+    local ok,data=pcall(C_EncodingUtil.DeserializeCBOR,realm)
+    if ok and type(data)=="table" then realm=data else packedKeys(realm);return end
+   else packedKeys(realm);return end
+  end
+  if type(realm)=="table" then
+   for k,v in pairs(realm) do
+    if type(k)=="string" or (type(k)=="number" and type(v)=="table") then addKey(k) end
+    if type(k)=="number" and type(v)=="string" then packedKeys(v) end
    end
   end
  end
+ readRealm(db and db[key])
  local live=Auctionator and Auctionator.Database
  if type(live)=="table" then
-  -- Inspect only shallow in-memory tables; never change Auctionator data.
   for _,t in pairs(live) do
    if type(t)=="table" then
-    for k,v in pairs(t) do
-     if type(v)=="table" then addKey(k) end
-    end
+    for k,v in pairs(t) do if type(v)=="table" and (v.m or v.h or v.l or v.a) then addKey(k) end end
    end
   end
  end
- local m=ForeverRecipeExportDB and ForeverRecipeExportDB.market
- for id,v in pairs(m and m.tracked or {}) do remember(id,v.name) end
- local latest=ForeverRecipeExportDB and ForeverRecipeExportDB.latest
- for _,group in ipairs({latest and latest.recipes or {},latest and latest.unlearned or {}}) do
-  for _,r in ipairs(group) do remember(r.itemID,r.name);for _,v in ipairs(r.reagents or {}) do remember(v.itemID,v.name) end end
- end
- for id,n in pairs({[2455]="Minor Mana Potion",[3385]="Lesser Mana Potion",[3827]="Mana Potion",[6149]="Greater Mana Potion",[13443]="Superior Mana Potion",[13444]="Major Mana Potion",[2456]="Minor Rejuvenation Potion",[14342]="Mooncloth",[14256]="Felcloth",[14047]="Runecloth",[14046]="Runecloth Bag",[14048]="Bolt of Runecloth",[14341]="Rune Thread",[4338]="Mageweave Cloth",[4306]="Silk Cloth",[2589]="Linen Cloth",[2592]="Wool Cloth",[7082]="Essence of Air",[7078]="Essence of Fire",[7080]="Essence of Water",[7068]="Elemental Fire",[13468]="Black Lotus"}) do remember(id,n) end
  indexedStamp=stamp()
 end
 local function money(v)
@@ -317,17 +314,19 @@ local function refreshPanel(reset)
   local id=itemID(raw) or tonumber(q)
   if id then remember(id) end
   local found={}
+  local pendingNames=0
   for n in pairs(index) do
    local name=names[n] or (GetItemInfo and GetItemInfo(n))
-   if name then names[n]=name end
+   if name then names[n]=name else pendingNames=pendingNames+1 end
    if n==id or (not id and (q=="" or (name and name:lower():find(q,1,true)))) then
     local p=quote(n,n==id and raw:find("item:",1,true) and raw or nil)
-    if p or n==id or q~="" then found[#found+1]={n=n,name=name or ("Item "..n),p=p} end
+    if true then found[#found+1]={n=n,name=name or ("Item "..n),p=p} end
    end
   end
   table.sort(found,function(a,b) if a.name==b.name then return a.n<b.n end;return a.name<b.name end)
   for _,r in ipairs(found) do results[#results+1]={r.name,tostring(r.n),money(r.p),r.p and "|cff55dd88Recorded|r" or "|cff999999No price|r",id=r.n} end
-  summary:SetText(#results>0 and "Last recorded offers, not confirmed sales. Search by name, ID or item link." or "No matching item yet. Try its ID or Shift-click an item link.")
+  local total=0;for _ in pairs(index) do total=total+1 end
+  summary:SetText("Indexed: "..total.." items | Names pending: "..pendingNames.." | Last recorded prices, not live offers.")
  else
   headers[1]:SetText("RECIPE");headers[2]:SetText("MATERIAL COST");headers[3]:SetText("SALE / CRAFT");headers[4]:SetText("NET PROFIT")
   local latest=ForeverRecipeExportDB and ForeverRecipeExportDB.latest;local rr={};local profitable=0
@@ -358,8 +357,6 @@ search:SetScript("OnEnterPressed",function(self)self:ClearFocus();refreshPanel(t
 search:SetScript("OnEscapePressed",function(self)self:ClearFocus()end)
 SLASH_FOREVERMARKETEXPORT1="/frmarketexport";SlashCmdList.FOREVERMARKETEXPORT=safeMarket
 SlashCmdList.FOREVERMARKET=function()panel:Show();buildIndex();refreshPanel(true)end
-button("Mana potions",265,-560,125,function()mode="market";search:SetText("mana potion");refreshPanel(true)end)
-button("Cloth",400,-560,100,function()mode="market";search:SetText("cloth");refreshPanel(true)end)
 button("Clear search",510,-560,125,function()search:SetText("");refreshPanel(true)end)
 local tick=0
 panel:SetScript("OnUpdate",function(_,dt)
